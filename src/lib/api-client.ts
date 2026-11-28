@@ -70,8 +70,11 @@ export interface UploadSessionResult {
     authorBatch?: string;
     contentScope?: string;
     remarks?: string;
+    originalFileName?: string;
     mimeType: string;
     fileSize: number;
+    isDuplicate?: boolean;
+    status?: string;
   };
 }
 
@@ -120,10 +123,16 @@ export interface ConfirmUploadParams {
     examType: string;
     fileType: string;
     uploaderName: string;
+    authorName?: string;
+    authorBatch?: string;
+    contentScope?: string;
     remarks?: string;
+    originalFileName?: string;
     driveWebViewLink?: string;
     md5Hash?: string;
     requestId?: string;
+    isDuplicate?: boolean;
+    status?: string;
   };
 }
 

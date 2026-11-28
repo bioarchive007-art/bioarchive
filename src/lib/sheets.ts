@@ -2,6 +2,12 @@ import { CONFIG } from '@/config';
 import { SheetRow } from '@/types';
 import { getAccessToken } from './google-auth';
 import { fetchWithTimeout, normalizeCourseCode } from './utils';
+import {
+  DuplicateCheckCandidate,
+  findDuplicateMatch,
+  findDuplicateMatches,
+  isArchivedStatus,
+} from './duplicate-check';
 
 // Shadow global fetch with our custom timeout-supported fetch wrapper
 const fetch = fetchWithTimeout;
@@ -304,44 +310,26 @@ export async function appendFileRecord(row: SheetRow, isDuplicate?: boolean): Pr
 
 
 export async function checkDuplicate(md5Hash: string): Promise<SheetRow | null> {
+  const cleanHash = (md5Hash || '').trim().toLowerCase();
+  if (!cleanHash) return null;
   const allFiles = await getAllFiles();
-  const match = allFiles.find(file => file.md5Hash === md5Hash);
+  const match = allFiles.find(
+    (file) => !isArchivedStatus(file.status) && (file.md5Hash || '').trim().toLowerCase() === cleanHash
+  );
   return match || null;
 }
 
-export async function checkDuplicateMetadata(params: {
-  semester: string;
-  year: string;
-  courseName: string;
-  professor: string;
-  fileType: string;
-  examType?: string;
-}): Promise<SheetRow | null> {
+export async function checkDuplicateMetadata(params: DuplicateCheckCandidate): Promise<SheetRow | null> {
   const allFiles = await getAllFiles();
-  const match = allFiles.find((file) => {
-    const fileTypeMatch = file.fileType.toLowerCase() === params.fileType.toLowerCase();
-    const semMatch = file.semester.toString() === params.semester.toString();
-    const yearMatch = file.year.toString() === params.year.toString();
-    const courseMatch = file.courseName.toLowerCase().trim() === params.courseName.toLowerCase().trim();
-    
-    // Compare professors by their primary name (first name word after Dr/Prof prefix)
-    const getFirstWord = (name: string) => name.replace(/^(Dr\.|Prof\.|Dr|Prof)\s+/i, '').trim().split(/[\s._-]+/)[0]?.toLowerCase() || '';
-    const fileProfFirst = getFirstWord(file.professor);
-    const paramProfFirst = getFirstWord(params.professor);
-    const profMatch = fileProfFirst === paramProfFirst && fileProfFirst !== '';
+  return findDuplicateMatch(allFiles, params);
+}
 
-    if (fileTypeMatch && semMatch && yearMatch && courseMatch && profMatch) {
-      if (params.fileType.toLowerCase() === 'qpaper') {
-        return (
-          file.examType.toLowerCase().trim() ===
-          (params.examType || '').toLowerCase().trim()
-        );
-      }
-      return true;
-    }
-    return false;
-  });
-  return match || null;
+export async function findActiveDuplicateMatches(
+  params: DuplicateCheckCandidate,
+  md5Hash?: string
+): Promise<SheetRow[]> {
+  const allFiles = await getAllFiles();
+  return findDuplicateMatches(allFiles, params, md5Hash);
 }
 
 export async function incrementDownloadCount(fileId: string): Promise<void> {

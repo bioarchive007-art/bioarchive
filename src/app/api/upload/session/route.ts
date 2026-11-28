@@ -110,14 +110,23 @@ export async function POST(request: NextRequest) {
         })
       : fileName;
 
-    // Check if the metadata fields indicate this file is a duplicate
+    // Check if all metadata columns indicate this file is an exact duplicate of an active file
     const isDuplicateMatch = await checkDuplicateMetadata({
+      courseCode,
+      courseName,
       semester,
       year,
-      courseName,
-      professor,
+      professor: professor || '',
+      professor2: professor2 || '',
+      professor3: professor3 || '',
       fileType,
-      examType,
+      examType: examType || '',
+      contentScope: contentScope || '',
+      fileName: canonicalFileName,
+      originalFileName: fileName,
+      remarks: remarks || '',
+      authorName: authorName || '',
+      authorBatch: authorBatch || '',
     });
 
     // Determine target upload folder based on requireModeration feature toggle
@@ -185,6 +194,7 @@ export async function POST(request: NextRequest) {
         authorBatch: authorBatch || '',
         contentScope: contentScope || '',
         remarks: remarks || '',
+        originalFileName: fileName,
         mimeType,
         fileSize,
         isDuplicate: !!isDuplicateMatch,

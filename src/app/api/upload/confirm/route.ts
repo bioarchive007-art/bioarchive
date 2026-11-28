@@ -4,8 +4,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { CONFIG } from '@/config';
 import { SheetRow } from '@/types';
 import { makeFilePublic, copyToBackupFolder, moveToDuplicatesFolder } from '@/lib/drive';
-import { checkDuplicate, checkDuplicateMetadata, appendFileRecord, updateFileRecordStatus, initializeSheetHeaders, fulfillRequest, getSiteConfig } from '@/lib/sheets';
-import { calculateDocumentQualityScore } from '@/lib/qualityScore';
+import { findActiveDuplicateMatches, appendFileRecord, updateFileRecordStatus, initializeSheetHeaders, fulfillRequest, getSiteConfig } from '@/lib/sheets';
 import { notifyModsOfUpload } from '@/lib/notify';
 import { apiCache } from '@/lib/api-cache';
 import { verifyGoogleToken, isAdminEmail } from '@/lib/auth';
@@ -97,7 +96,6 @@ export async function POST(request: NextRequest) {
     }
     const tracking = `[HIDDEN: ip=${ip}, email=${email || 'none'}]`;
     const finalRemarks = metadata.remarks ? `${metadata.remarks} ${tracking}` : tracking;
-    const isDuplicate = metadata.isDuplicate === true;
     const status = siteConfig.requireModeration ? 'pending_approval' : 'approved';
 
     // ── Server-side file size + MIME verification ──────────────────────────────
@@ -140,55 +138,53 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // ── Smart Quality-Based Duplicate Evaluation & Relocation ─────────────────
-    let finalStatus = status;
-    const isNotes = (metadata.fileType || '').toLowerCase() === 'notes';
+    // ── Exact Full-Column Duplicate Check & Older-Version Archiving ──────────
+    const finalStatus = status;
+    const isNotes = (metadata.fileType || '').toLowerCase().trim() === 'notes';
+    let hasDuplicate = false;
 
-    if (isDuplicate && !isNotes) {
+    if (!isNotes) {
       try {
-        const driveFileMeta = await verifyDriveFile(driveFileId).catch(() => ({ size: 500000, mimeType: 'application/pdf' }));
-        const newQuality = calculateDocumentQualityScore({
-          fileName: canonicalFileName,
-          mimeType: driveFileMeta.mimeType,
-          sizeBytes: Number(driveFileMeta.size),
-        });
+        const existingMatches = await findActiveDuplicateMatches(
+          {
+            courseCode: metadata.courseCode || '',
+            courseName: metadata.courseName || '',
+            semester: metadata.semester || '',
+            year: metadata.year || '',
+            professor: metadata.professor || '',
+            professor2: metadata.professor2 || '',
+            professor3: metadata.professor3 || '',
+            fileType: metadata.fileType || '',
+            examType: metadata.examType || '',
+            contentScope: metadata.contentScope || '',
+            fileName: canonicalFileName,
+            originalFileName: metadata.originalFileName || '',
+            remarks: metadata.remarks || '',
+            authorName: metadata.authorName || '',
+            authorBatch: metadata.authorBatch || '',
+          },
+          md5Hash
+        );
 
-        const existingMatch = (await checkDuplicate(md5Hash)) || (await checkDuplicateMetadata({
-          semester: metadata.semester || '',
-          year: metadata.year || '',
-          courseName: metadata.courseName || '',
-          professor: metadata.professor || '',
-          fileType: metadata.fileType || '',
-          examType: metadata.examType || '',
-        }));
-
-        if (existingMatch) {
-          const existingQuality = calculateDocumentQualityScore({
-            fileName: existingMatch.fileName,
-            mimeType: 'application/pdf',
-            sizeBytes: 500000,
-          });
-
-          if (newQuality.totalScore > existingQuality.totalScore + 10) {
-            // New upload is higher quality -> demote existing file to duplicates folder
-            await moveToDuplicatesFolder(existingMatch.driveFileId).catch((err) =>
-              console.error('[api/upload/confirm] Failed to move lower quality existing file to duplicates folder:', err)
-            );
+        if (existingMatches.length > 0) {
+          hasDuplicate = true;
+          for (const existingMatch of existingMatches) {
+            if (existingMatch.driveFileId && existingMatch.driveFileId !== driveFileId) {
+              await moveToDuplicatesFolder(existingMatch.driveFileId).catch((err) =>
+                console.error('[api/upload/confirm] Failed to move older duplicate file to duplicates folder:', err)
+              );
+            }
             await updateFileRecordStatus(
               existingMatch.fileId,
               'archived_duplicate',
-              `Demoted: Replaced by higher quality file (${newQuality.details})`
-            ).catch((err) => console.error('[api/upload/confirm] Failed to update demoted file status in sheets:', err));
-          } else {
-            // Existing file is higher/equal quality -> move new file to duplicates folder
-            await moveToDuplicatesFolder(driveFileId).catch((err) =>
-              console.error('[api/upload/confirm] Failed to move new file to duplicates folder:', err)
+              `Archived: Replaced by newer duplicate upload (${canonicalFileName})`
+            ).catch((err) =>
+              console.error('[api/upload/confirm] Failed to archive older duplicate in sheets:', err)
             );
-            finalStatus = 'archived_duplicate';
           }
         }
       } catch (dupErr) {
-        console.error('[api/upload/confirm] Error during quality score comparison:', dupErr);
+        console.error('[api/upload/confirm] Error during duplicate evaluation:', dupErr);
       }
     }
     // ──────────────────────────────────────────────────────────────────────────
@@ -225,7 +221,7 @@ export async function POST(request: NextRequest) {
 
     // Step 3: Ensure sheet headers are up to date, then append record
     await initializeSheetHeaders();
-    await appendFileRecord(sheetRow, isDuplicate);
+    await appendFileRecord(sheetRow, hasDuplicate);
 
     // Step 3.5: If uploaded for a request, fulfill it
     if (metadata.requestId) {
@@ -234,9 +230,13 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Step 4: Invalidate cache for this course
+    // Step 4: Invalidate cache for this course (and global search caches if needed)
     const cacheKey = `files:${oldCode.toLowerCase()}:${sheetRow.semester.toLowerCase().trim()}`;
     await apiCache.delete(cacheKey).catch(() => { });
+    if (hasDuplicate || !siteConfig.requireModeration) {
+      await apiCache.delete('files:all').catch(() => { });
+      await apiCache.delete('files:approved:all').catch(() => { });
+    }
 
     // Step 5: Notify moderators (await email send so Edge runtime finishes request)
     const isLast = isLastFile !== false;

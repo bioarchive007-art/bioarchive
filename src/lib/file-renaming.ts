@@ -106,7 +106,18 @@ export function generateRenamedFilename(
 
   let newName = '';
   if (metadata.fileType.toLowerCase() === 'qpaper' && metadata.examType) {
-    const examTypeStr = formatExamType(metadata.examType);
+    let examTypeStr = formatExamType(metadata.examType);
+    // Preserve quiz number (e.g. Quiz 1, Quiz 2) from original filename if examType is just "Quiz"
+    if (examTypeStr.toLowerCase() === 'quiz') {
+      const quizMatch =
+        originalFileName.match(/(?:^|[^a-z0-9])quiz[\s._-]*(?:no\.?[\s._-]*)?(\d+|i{1,3}|iv|v)(?=$|[^a-z0-9])/i) ||
+        originalFileName.match(/(?:^|[^a-z0-9])q[\s._-]*(\d+)(?=$|[^a-z0-9])/i);
+      if (quizMatch) {
+        const romanMap: Record<string, string> = { i: '1', ii: '2', iii: '3', iv: '4', v: '5' };
+        const num = romanMap[quizMatch[1].toLowerCase()] || quizMatch[1];
+        examTypeStr = `Quiz ${num}`;
+      }
+    }
     newName = `${courseCode}_${profAcronym}_${fileTypeStr}_${year}_${examTypeStr}${suffix}`;
   } else {
     const dotIndex = originalFileName.lastIndexOf('.');

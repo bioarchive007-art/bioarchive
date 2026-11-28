@@ -316,6 +316,13 @@ export const CURRICULUM: Record<string, Course[]> = {
       professors: ['Dr. Pankaj Vidyadhar Alone', 'Dr. Tridib Mahata'],
     },
     {
+      code: 'B556',
+      name: 'Immune Regulation and Infection Immunity',
+      image: 'courseicons/b555.png',
+      description: '',
+      professors: ['Dr. Subhasis Chattopadhyay'],
+    },
+    {
       code: 'BIO700',
       name: 'Research Methodology and Research Publication Ethics',
       image: 'courseicons/b700.png',

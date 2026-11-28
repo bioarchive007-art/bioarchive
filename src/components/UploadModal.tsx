@@ -44,7 +44,7 @@ const stepVariants = {
   }),
 };
 const FILE_CATEGORY_KEYS = Object.keys(CONFIG.FILE_CATEGORIES) as (keyof typeof CONFIG.FILE_CATEGORIES)[];
-const EXAM_TYPES = ['Mid-Semester', 'End-Semester', 'Quiz', 'Supplementary', 'Other'];
+const EXAM_TYPES = ['Mid-Semester', 'End-Semester', 'Quiz 1', 'Quiz 2', 'Quiz', 'Supplementary', 'Other'];
 const SEMESTER_KEYS = [...CONFIG.NISER_SEMESTERS.map(String), 'ADVANCE COURSES'];
 
 export default function UploadModal({
