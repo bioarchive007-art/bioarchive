@@ -1238,5 +1238,40 @@ export async function updateSiteConfig(config: Record<string, boolean>): Promise
   });
 }
 
+/**
+ * Fetches unique valid user email addresses recorded in LoginHistory and Requests tabs.
+ */
+export async function getRecordedUserEmails(): Promise<string[]> {
+  const token = await getAccessToken();
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+  const emails = new Set<string>();
+
+  const collectFromRange = async (range: string) => {
+    try {
+      const res = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/${encodeURIComponent(range)}`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (!res.ok) return;
+      const data = (await res.json()) as { values?: any[][] };
+      for (const row of data.values || []) {
+        const val = String(row?.[0] || '').trim().toLowerCase();
+        if (val && val !== 'anonymous' && emailRegex.test(val)) {
+          emails.add(val);
+        }
+      }
+    } catch (err) {
+      console.warn(`[sheets] Failed to read emails from ${range}:`, err);
+    }
+  };
+
+  await Promise.all([
+    collectFromRange('LoginHistory!B2:B'),
+    collectFromRange('Requests!L2:L'),
+  ]);
+
+  return Array.from(emails).sort();
+}
+
 
 

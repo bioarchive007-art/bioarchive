@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Lock, ArrowLeft, Check, Trash2, X, RefreshCw, AlertTriangle, FileText, Calendar, User, BookOpen, Settings2, Eye } from 'lucide-react';
+import { Lock, ArrowLeft, Check, Trash2, X, RefreshCw, AlertTriangle, FileText, Calendar, User, BookOpen, Settings2, Eye, Mail, Send, Upload } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import FilePreviewModal from '@/components/FilePreviewModal';
 import { SheetRow } from '@/types';
@@ -15,13 +15,27 @@ export default function AdminPage() {
   const [tokenInput, setTokenInput] = useState('');
   const [adminToken, setAdminToken] = useState('');
   const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [activeTab, setActiveTab] = useState<'pending' | 'approved' | 'controller'>('pending');
+  const [activeTab, setActiveTab] = useState<'pending' | 'approved' | 'controller' | 'notify'>('pending');
   const [files, setFiles] = useState<SheetRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [previewFile, setPreviewFile] = useState<SheetRow | null>(null);
+
+  // User Email Notification Composer state
+  const [notifyRecipientsRaw, setNotifyRecipientsRaw] = useState('');
+  const [notifySubject, setNotifySubject] = useState(
+    'Share Your Notes & Question Papers for This Semester — BioArchive'
+  );
+  const [notifyHeading, setNotifyHeading] = useState('Semester Contribution Reminder');
+  const [notifyMessage, setNotifyMessage] = useState(
+    `Hi everyone,\n\nHope your semester went well! If you have question papers (Mid-Sem, End-Sem, Quiz 1 / Quiz 2), lecture slides, lab manuals, or handwritten notes from this semester, please take a minute to upload them on BioArchive.\n\nYour uploads directly help juniors and batchmates prepare better. Every paper and note makes a real difference!\n\nThank you for supporting the NISER Biology community.`
+  );
+  const [notifyCtaLabel, setNotifyCtaLabel] = useState('Upload Materials on BioArchive');
+  const [notifyCtaUrl, setNotifyCtaUrl] = useState('https://bioarchive.pages.dev');
+  const [notifySending, setNotifySending] = useState(false);
+  const [notifyLoadingEmails, setNotifyLoadingEmails] = useState(false);
 
   // Site Configuration Toggles state
   const [config, setConfig] = useState({
@@ -277,6 +291,129 @@ export default function AdminPage() {
   const pendingFiles = files.filter(f => f.status === 'pending_approval');
   const approvedFiles = files.filter(f => f.status === 'approved' || !f.status);
 
+  const parsedNotifyEmails = React.useMemo(() => {
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+    const valid = new Set<string>();
+    const invalid = new Set<string>();
+    for (const raw of notifyRecipientsRaw.split(/[\s,;<>]+/)) {
+      const cleaned = raw.trim().replace(/^["']|["']$/g, '').toLowerCase();
+      if (!cleaned) continue;
+      if (emailRegex.test(cleaned)) {
+        valid.add(cleaned);
+      } else if (cleaned.includes('@') || cleaned.includes('.')) {
+        invalid.add(cleaned);
+      }
+    }
+    return { valid: Array.from(valid), invalid: Array.from(invalid) };
+  }, [notifyRecipientsRaw]);
+
+  const handleLoadSheetEmails = async () => {
+    if (!idToken) return;
+    setNotifyLoadingEmails(true);
+    setError('');
+    setSuccessMsg('');
+    try {
+      const res = await fetch('/api/admin/notify-users', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ adminToken, action: 'load_sheet_emails' }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Failed to load user emails from Sheets');
+        return;
+      }
+      const loaded: string[] = Array.isArray(data.emails) ? data.emails : [];
+      if (loaded.length === 0) {
+        setError('No recorded user emails found in LoginHistory / Requests sheets.');
+        return;
+      }
+      const merged = Array.from(new Set([...parsedNotifyEmails.valid, ...loaded]));
+      setNotifyRecipientsRaw(merged.join('\n'));
+      setSuccessMsg(`Loaded ${loaded.length} unique email(s) from Google Sheets (${merged.length} total).`);
+    } catch {
+      setError('Network error while loading recorded emails.');
+    } finally {
+      setNotifyLoadingEmails(false);
+    }
+  };
+
+  const handleImportEmailFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = String(reader.result || '');
+      const combined = notifyRecipientsRaw.trim()
+        ? `${notifyRecipientsRaw.trim()}\n${content}`
+        : content;
+      setNotifyRecipientsRaw(combined);
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleSendUserNotification = async (testOnly: boolean) => {
+    if (!idToken) return;
+    const targetList = testOnly ? (user?.email ? [user.email] : []) : parsedNotifyEmails.valid;
+    if (targetList.length === 0) {
+      setError(testOnly ? 'No admin email found for test send.' : 'Please enter at least one valid recipient email.');
+      return;
+    }
+    if (!notifySubject.trim() || !notifyMessage.trim()) {
+      setError('Please enter both an email subject and a message.');
+      return;
+    }
+    if (
+      !testOnly &&
+      !confirm(`Send this reminder email via BCC to ${targetList.length} user(s)?`)
+    ) {
+      return;
+    }
+
+    setNotifySending(true);
+    setError('');
+    setSuccessMsg('');
+    try {
+      const res = await fetch('/api/admin/notify-users', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          adminToken,
+          action: 'send',
+          recipients: targetList,
+          subject: notifySubject,
+          heading: notifyHeading,
+          message: notifyMessage,
+          ctaLabel: notifyCtaLabel,
+          ctaUrl: notifyCtaUrl,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Failed to send notification emails');
+      } else if (data.failedCount > 0) {
+        setError(`Sent to ${data.sentCount} recipient(s), failed for ${data.failedCount}: ${(data.errors || []).join('; ')}`);
+      } else {
+        setSuccessMsg(
+          testOnly
+            ? `Test email delivered to ${targetList[0]}.`
+            : `Notification sent successfully to ${data.sentCount} user(s) via BCC!`
+        );
+      }
+    } catch {
+      setError('Network error while sending notification emails.');
+    } finally {
+      setNotifySending(false);
+    }
+  };
+
   return (
     <>
       <Navbar onUploadClick={() => {}} />
@@ -512,6 +649,14 @@ export default function AdminPage() {
                 >
                   <Settings2 size={13} />
                   Feature Controller
+                </button>
+                <button
+                  onClick={() => setActiveTab('notify')}
+                  className={`um-pill ${activeTab === 'notify' ? 'selected' : ''}`}
+                  style={{ fontSize: '0.82rem', padding: '8px 16px', borderRadius: '12px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                >
+                  <Mail size={13} />
+                  Notify Users
                 </button>
               </div>
 
@@ -789,6 +934,192 @@ export default function AdminPage() {
                       <div style={{ display: 'flex', flexDirection: 'column' }}>
                         {toggleGroups.features.map((t) => renderToggle(t.key, t.label, t.desc))}
                       </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* 4. NOTIFY USERS EMAIL BROADCAST */}
+                {activeTab === 'notify' && (
+                  <div className="controller-card" style={{
+                    background: 'var(--panel)',
+                    border: '1px solid var(--glass-border)',
+                    borderRadius: '16px',
+                    padding: '28px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '20px',
+                    fontFamily: "'Outfit', sans-serif"
+                  }}>
+                    <div style={{ borderBottom: '1px solid rgba(255,255,255,0.06)', paddingBottom: '16px' }}>
+                      <h3 style={{ fontFamily: "'Cinzel', serif", fontSize: '1.15rem', color: '#f0f0f0', margin: 0 }}>
+                        Notify Users via Email
+                      </h3>
+                      <p style={{ fontSize: '0.78rem', color: 'var(--text-3)', margin: '4px 0 0' }}>
+                        Send semester upload reminders to your users. Emails are sent in privacy-preserving BCC batches so recipients cannot see each other&apos;s addresses.
+                      </p>
+                    </div>
+
+                    {/* Recipients Input */}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                        <label style={{ fontSize: '0.82rem', color: '#e0e0e0', fontWeight: 600 }}>
+                          Recipient Emails ({parsedNotifyEmails.valid.length} valid
+                          {parsedNotifyEmails.invalid.length > 0 ? ` · ${parsedNotifyEmails.invalid.length} ignored` : ''})
+                        </label>
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                          <label
+                            className="btn-ghost"
+                            style={{ padding: '5px 10px', fontSize: '0.72rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                          >
+                            <Upload size={12} />
+                            Import CSV / TXT
+                            <input
+                              type="file"
+                              accept=".txt,.csv"
+                              onChange={handleImportEmailFile}
+                              style={{ display: 'none' }}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            className="btn-ghost"
+                            onClick={handleLoadSheetEmails}
+                            disabled={notifyLoadingEmails}
+                            style={{ padding: '5px 10px', fontSize: '0.72rem', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                          >
+                            <RefreshCw size={12} className={notifyLoadingEmails ? 'spinner' : ''} />
+                            {notifyLoadingEmails ? 'Loading...' : 'Load from LoginHistory'}
+                          </button>
+                          {notifyRecipientsRaw && (
+                            <button
+                              type="button"
+                              className="btn-ghost"
+                              onClick={() => setNotifyRecipientsRaw('')}
+                              style={{ padding: '5px 10px', fontSize: '0.72rem', color: '#f87171' }}
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <textarea
+                        className="um-textarea"
+                        rows={5}
+                        value={notifyRecipientsRaw}
+                        onChange={(e) => setNotifyRecipientsRaw(e.target.value)}
+                        placeholder="Paste user emails separated by newlines, commas, or spaces (e.g. student1@niser.ac.in, student2@niser.ac.in)..."
+                        style={{ fontFamily: 'monospace', fontSize: '0.78rem' }}
+                      />
+                    </div>
+
+                    {/* Subject & Heading */}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '14px' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        <label style={{ fontSize: '0.82rem', color: '#e0e0e0', fontWeight: 600 }}>Email Subject *</label>
+                        <input
+                          type="text"
+                          className="um-input"
+                          value={notifySubject}
+                          onChange={(e) => setNotifySubject(e.target.value)}
+                          placeholder="Subject line..."
+                        />
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        <label style={{ fontSize: '0.82rem', color: '#e0e0e0', fontWeight: 600 }}>Header Subtitle</label>
+                        <input
+                          type="text"
+                          className="um-input"
+                          value={notifyHeading}
+                          onChange={(e) => setNotifyHeading(e.target.value)}
+                          placeholder="Header subtitle..."
+                        />
+                      </div>
+                    </div>
+
+                    {/* Message Body */}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      <label style={{ fontSize: '0.82rem', color: '#e0e0e0', fontWeight: 600 }}>Message Body *</label>
+                      <textarea
+                        className="um-textarea"
+                        rows={6}
+                        value={notifyMessage}
+                        onChange={(e) => setNotifyMessage(e.target.value)}
+                        placeholder="Write your reminder message..."
+                      />
+                    </div>
+
+                    {/* CTA Button */}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '14px' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        <label style={{ fontSize: '0.82rem', color: '#e0e0e0', fontWeight: 600 }}>Button Label</label>
+                        <input
+                          type="text"
+                          className="um-input"
+                          value={notifyCtaLabel}
+                          onChange={(e) => setNotifyCtaLabel(e.target.value)}
+                          placeholder="e.g. Upload Materials on BioArchive"
+                        />
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        <label style={{ fontSize: '0.82rem', color: '#e0e0e0', fontWeight: 600 }}>Button Link URL</label>
+                        <input
+                          type="url"
+                          className="um-input"
+                          value={notifyCtaUrl}
+                          onChange={(e) => setNotifyCtaUrl(e.target.value)}
+                          placeholder="https://bioarchive.pages.dev"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Live Preview */}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      <span style={{ fontSize: '0.78rem', color: 'var(--text-3)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                        Email Preview
+                      </span>
+                      <div style={{ background: '#ffffff', borderRadius: '12px', overflow: 'hidden', border: '1px solid rgba(255,255,255,0.12)', maxWidth: '620px' }}>
+                        <div style={{ background: '#090d16', padding: '18px', textAlign: 'center', borderBottom: '3px solid #daa520' }}>
+                          <div style={{ color: '#daa520', fontFamily: 'Georgia, serif', fontSize: '1.15rem', fontWeight: 700 }}>BioArchive</div>
+                          <div style={{ color: '#94a3b8', fontSize: '0.74rem', marginTop: '4px' }}>{notifyHeading || 'Semester Contribution Reminder'}</div>
+                        </div>
+                        <div style={{ padding: '20px', color: '#334155', fontSize: '0.85rem', lineHeight: 1.6, whiteSpace: 'pre-line' }}>
+                          {notifyMessage}
+                          {notifyCtaUrl && (
+                            <div style={{ textAlign: 'center', marginTop: '20px' }}>
+                              <span style={{ display: 'inline-block', background: '#10b981', color: '#ffffff', padding: '10px 22px', borderRadius: '8px', fontWeight: 600, fontSize: '0.82rem' }}>
+                                {notifyCtaLabel || 'Upload Materials on BioArchive'}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                        <div style={{ background: '#f1f5f9', padding: '10px', textAlign: 'center', fontSize: '0.72rem', color: '#64748b', borderTop: '1px solid #e2e8f0' }}>
+                          BioArchive · School of Biological Sciences, NISER
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Action Buttons */}
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', flexWrap: 'wrap', paddingTop: '8px', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
+                      <button
+                        type="button"
+                        className="btn-ghost"
+                        disabled={notifySending || !notifySubject.trim() || !notifyMessage.trim()}
+                        onClick={() => handleSendUserNotification(true)}
+                        style={{ padding: '10px 16px', fontSize: '0.82rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                      >
+                        <Mail size={14} />
+                        Send Test to Me ({user?.email})
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-gold"
+                        disabled={notifySending || parsedNotifyEmails.valid.length === 0 || !notifySubject.trim() || !notifyMessage.trim()}
+                        onClick={() => handleSendUserNotification(false)}
+                        style={{ padding: '10px 20px', fontSize: '0.84rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                      >
+                        <Send size={14} />
+                        {notifySending ? 'Sending...' : `Send to ${parsedNotifyEmails.valid.length} User(s)`}
+                      </button>
                     </div>
                   </div>
                 )}

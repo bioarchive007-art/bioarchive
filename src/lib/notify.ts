@@ -9,6 +9,8 @@ const fetch = fetchWithTimeout;
  */
 async function sendEmailHelper(params: {
   to: string[];
+  bcc?: string[];
+  replyTo?: string;
   subject: string;
   html: string;
 }): Promise<{ success: boolean; error?: string }> {
@@ -20,6 +22,19 @@ async function sendEmailHelper(params: {
   if (brevoKey) {
     try {
       const senderEmail = process.env.SENDER_EMAIL || 'bioarchive007@gmail.com';
+      const brevoPayload: Record<string, any> = {
+        sender: { name: 'BioArchive', email: senderEmail },
+        to: params.to.map((email) => ({ email })),
+        subject: params.subject,
+        htmlContent: params.html,
+      };
+      if (params.bcc && params.bcc.length > 0) {
+        brevoPayload.bcc = params.bcc.map((email) => ({ email }));
+      }
+      if (params.replyTo) {
+        brevoPayload.replyTo = { email: params.replyTo };
+      }
+
       const res = await fetch('https://api.brevo.com/v3/smtp/email', {
         method: 'POST',
         headers: {
@@ -27,12 +42,7 @@ async function sendEmailHelper(params: {
           'api-key': brevoKey,
           'content-type': 'application/json',
         },
-        body: JSON.stringify({
-          sender: { name: 'BioArchive', email: senderEmail },
-          to: params.to.map((email) => ({ email })),
-          subject: params.subject,
-          htmlContent: params.html,
-        }),
+        body: JSON.stringify(brevoPayload),
       });
 
       if (res.ok) {
@@ -59,18 +69,26 @@ async function sendEmailHelper(params: {
         fromEmail = `BioArchive <${envSender}>`;
       }
 
+      const resendPayload: Record<string, any> = {
+        from: fromEmail,
+        to: params.to,
+        subject: params.subject,
+        html: params.html,
+      };
+      if (params.bcc && params.bcc.length > 0) {
+        resendPayload.bcc = params.bcc;
+      }
+      if (params.replyTo) {
+        resendPayload.reply_to = params.replyTo;
+      }
+
       const res = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${resendKey}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          from: fromEmail,
-          to: params.to,
-          subject: params.subject,
-          html: params.html,
-        }),
+        body: JSON.stringify(resendPayload),
       });
 
       if (res.ok) {
@@ -170,4 +188,179 @@ export async function notifyModsOfUpload(metadata: {
   } catch (err) {
     console.error('[notify] Failed to send notification:', err);
   }
+}
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Parses and deduplicates valid email addresses from raw text or an array.
+ */
+export function parseEmailRecipients(input: string | string[]): {
+  valid: string[];
+  invalid: string[];
+} {
+  const tokens = Array.isArray(input)
+    ? input.flatMap((entry) => String(entry || '').split(/[\s,;<>]+/))
+    : String(input || '').split(/[\s,;<>]+/);
+
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+  const validSet = new Set<string>();
+  const invalidSet = new Set<string>();
+
+  for (const raw of tokens) {
+    const cleaned = raw.trim().replace(/^["']|["']$/g, '').toLowerCase();
+    if (!cleaned) continue;
+    if (emailRegex.test(cleaned)) {
+      validSet.add(cleaned);
+    } else if (cleaned.includes('@') || cleaned.includes('.')) {
+      invalidSet.add(cleaned);
+    }
+  }
+
+  return {
+    valid: Array.from(validSet),
+    invalid: Array.from(invalidSet),
+  };
+}
+
+/**
+ * Builds an HTML announcement/reminder email matching BioArchive's styling.
+ */
+export function buildUserBroadcastHtml(params: {
+  heading: string;
+  message: string;
+  ctaLabel?: string;
+  ctaUrl?: string;
+}): string {
+  const safeHeading = escapeHtml(params.heading.trim() || 'BioArchive Semester Reminder');
+  const paragraphs = params.message
+    .trim()
+    .split(/\n{2,}/)
+    .map((para) => {
+      const safeLines = para
+        .split('\n')
+        .map((line) => escapeHtml(line))
+        .join('<br />');
+      return `<p style="font-size:15px;line-height:1.65;color:#334155;margin:0 0 14px 0;">${safeLines}</p>`;
+    })
+    .join('');
+
+  const ctaUrl = (params.ctaUrl || '').trim();
+  const safeCtaUrl = /^https?:\/\//i.test(ctaUrl) ? escapeHtml(ctaUrl) : '';
+  const safeCtaLabel = escapeHtml((params.ctaLabel || 'Upload Materials on BioArchive').trim());
+
+  const ctaHtml = safeCtaUrl
+    ? `
+      <div style="text-align:center;margin:28px 0 8px 0;">
+        <a href="${safeCtaUrl}" style="background:#10b981;color:#ffffff;text-decoration:none;padding:12px 28px;border-radius:8px;font-weight:600;font-size:14px;display:inline-block;box-shadow:0 2px 6px rgba(16,185,129,0.3);">
+          ${safeCtaLabel}
+        </a>
+      </div>
+    `
+    : '';
+
+  return `
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;max-width:620px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;box-shadow:0 4px 12px rgba(0,0,0,0.05);">
+      <div style="background:#090d16;padding:24px;text-align:center;border-bottom:3px solid #daa520;">
+        <h1 style="color:#daa520;font-family:'Georgia',serif;font-size:22px;margin:0 0 6px 0;letter-spacing:0.5px;">BioArchive</h1>
+        <p style="color:#94a3b8;font-size:13px;margin:0;">${safeHeading}</p>
+      </div>
+      <div style="padding:26px 24px;">
+        ${paragraphs}
+        ${ctaHtml}
+      </div>
+      <div style="background:#f1f5f9;padding:14px 24px;text-align:center;font-size:12px;color:#64748b;border-top:1px solid #e2e8f0;">
+        BioArchive · School of Biological Sciences, NISER
+      </div>
+    </div>
+  `;
+}
+
+/**
+ * Sends a notification email to user recipients in privacy-preserving BCC batches
+ * (or directly to a single recipient). Uses Brevo first, then Resend fallback.
+ */
+export async function sendUserNotificationBatch(params: {
+  recipients: string[];
+  subject: string;
+  heading: string;
+  message: string;
+  ctaLabel?: string;
+  ctaUrl?: string;
+}): Promise<{
+  totalRecipients: number;
+  sentCount: number;
+  failedCount: number;
+  errors: string[];
+}> {
+  const { valid } = parseEmailRecipients(params.recipients);
+  if (valid.length === 0) {
+    return {
+      totalRecipients: 0,
+      sentCount: 0,
+      failedCount: 0,
+      errors: ['No valid recipient email addresses provided.'],
+    };
+  }
+
+  const html = buildUserBroadcastHtml({
+    heading: params.heading,
+    message: params.message,
+    ctaLabel: params.ctaLabel,
+    ctaUrl: params.ctaUrl,
+  });
+
+  const senderEmail = process.env.SENDER_EMAIL || 'bioarchive007@gmail.com';
+  const BATCH_SIZE = 40;
+  let sentCount = 0;
+  let failedCount = 0;
+  const errors: string[] = [];
+
+  if (valid.length === 1) {
+    const res = await sendEmailHelper({
+      to: [valid[0]],
+      replyTo: senderEmail,
+      subject: params.subject,
+      html,
+    });
+    if (res.success) {
+      sentCount = 1;
+    } else {
+      failedCount = 1;
+      if (res.error) errors.push(res.error);
+    }
+    return { totalRecipients: 1, sentCount, failedCount, errors };
+  }
+
+  for (let i = 0; i < valid.length; i += BATCH_SIZE) {
+    const batch = valid.slice(i, i + BATCH_SIZE);
+    const res = await sendEmailHelper({
+      to: [senderEmail],
+      bcc: batch,
+      replyTo: senderEmail,
+      subject: params.subject,
+      html,
+    });
+
+    if (res.success) {
+      sentCount += batch.length;
+    } else {
+      failedCount += batch.length;
+      if (res.error) errors.push(`Batch ${Math.floor(i / BATCH_SIZE) + 1}: ${res.error}`);
+    }
+  }
+
+  return {
+    totalRecipients: valid.length,
+    sentCount,
+    failedCount,
+    errors,
+  };
 }
