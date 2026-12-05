@@ -95,16 +95,20 @@ export async function POST(request: NextRequest) {
       }
     }
     const tracking = `[HIDDEN: ip=${ip}, email=${email || 'none'}]`;
-    const finalRemarks = metadata.remarks ? `${metadata.remarks} ${tracking}` : tracking;
+    const finalRemarks = (metadata.remarks || '').trim();
     const status = siteConfig.requireModeration ? 'pending_approval' : 'approved';
 
     // ── Server-side file size + MIME verification ──────────────────────────────
     // The session endpoint validated numbers from the request body (client-controlled).
     // Here we check the *actual* uploaded file on Drive to catch any bypass attempts.
+    let actualMimeType = metadata.mimeType || '';
+    let actualSizeBytes = Number(metadata.fileSize) || undefined;
     try {
       const driveFileMeta = await verifyDriveFile(driveFileId);
       const maxBytes = CONFIG.MAX_FILE_SIZE_MB * 1024 * 1024;
       const actualSize = Number(driveFileMeta.size);
+      if (driveFileMeta.mimeType) actualMimeType = driveFileMeta.mimeType;
+      if (!isNaN(actualSize) && actualSize > 0) actualSizeBytes = actualSize;
 
       if (actualSize > maxBytes) {
         return NextResponse.json(
@@ -216,12 +220,18 @@ export async function POST(request: NextRequest) {
       contentScope: metadata.contentScope || undefined,
       authorName: metadata.authorName || undefined,
       authorBatch: metadata.authorBatch || undefined,
+      originalFileName: metadata.originalFileName || undefined,
+      mimeType: actualMimeType || undefined,
+      fileSizeBytes: actualSizeBytes,
       status: finalStatus,
     };
 
     // Step 3: Ensure sheet headers are up to date, then append record
     await initializeSheetHeaders();
-    await appendFileRecord(sheetRow, hasDuplicate);
+    await appendFileRecord(sheetRow, hasDuplicate, {
+      uploaderEmail: email || 'Anonymous',
+      ipAddress: ip,
+    });
 
     // Step 3.5: If uploaded for a request, fulfill it
     if (metadata.requestId) {

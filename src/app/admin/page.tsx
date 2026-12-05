@@ -52,6 +52,8 @@ export default function AdminPage() {
     enableNotices: true,
     enableSearch: true,
     enableDownloadLogging: true,
+    enableBookDownloadLogging: true,
+    enableSearchLogging: true,
     enableContactForm: true,
     enableDownloads: true,
     requireNiserToUpload: true,
@@ -235,6 +237,8 @@ export default function AdminPage() {
       { key: 'requireModeration' as const, label: 'Require Moderator Approval', desc: 'New uploads go to the moderation queue first. If disabled, files bypass quarantine and are approved instantly.' },
       { key: 'restrictToInstitutionalEmail' as const, label: 'Restrict to @niser.ac.in', desc: 'Only users with institutional @niser.ac.in email domains can log in. If disabled, domain restrictions are relaxed.' },
       { key: 'enableDownloadLogging' as const, label: 'Log Detailed Download Entries', desc: 'Record details of user download requests to the Sheets logs. If disabled, skips logging download details but increments count.' },
+      { key: 'enableBookDownloadLogging' as const, label: 'Log Reference Book Downloads', desc: 'Record reference textbook downloads to the BookDownloads sheet.' },
+      { key: 'enableSearchLogging' as const, label: 'Log Search Queries', desc: 'Record landing page search analytics to the SearchLogs sheet.' },
       { key: 'requireNiserToUpload' as const, label: 'Require @niser.ac.in to Upload', desc: 'Enforce that only users with an institutional @niser.ac.in email can upload study materials.' },
       { key: 'requireNiserToDownload' as const, label: 'Require @niser.ac.in to Download', desc: 'Enforce that only users with an institutional @niser.ac.in email can download study materials and textbooks.' }
     ],

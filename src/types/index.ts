@@ -22,7 +22,10 @@ export interface SheetRow {
   contentScope?: string;
   authorName?: string;
   authorBatch?: string;
-  status: string; // 'pending_approval' | 'approved'
+  originalFileName?: string;
+  mimeType?: string;
+  fileSizeBytes?: number;
+  status: string; // 'pending_approval' | 'approved' | 'archived_duplicate'
 }
 
 export interface FileRequest {

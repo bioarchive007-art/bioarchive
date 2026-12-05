@@ -100,6 +100,8 @@ function rowToSheetRow(row: any[], headerMap: Record<string, number>): SheetRow 
 
   const rawStatus = getVal('status');
   const statusVal = (!rawStatus || String(rawStatus).trim() === '') ? 'approved' : String(rawStatus).trim().toLowerCase();
+  const rawFileSize = getVal('fileSizeBytes');
+  const parsedFileSize = rawFileSize !== '' && !isNaN(Number(rawFileSize)) ? Number(rawFileSize) : undefined;
 
   return {
     fileId: getVal('fileId'),
@@ -125,18 +127,28 @@ function rowToSheetRow(row: any[], headerMap: Record<string, number>): SheetRow 
     contentScope: contentScope || undefined,
     authorName: authorName || undefined,
     authorBatch: authorBatch || undefined,
+    originalFileName: getVal('originalFileName') || undefined,
+    mimeType: getVal('mimeType') || undefined,
+    fileSizeBytes: parsedFileSize,
     status: statusVal,
   };
 }
 
-function sheetRowToArray(sheetRow: SheetRow, headerMap: Record<string, number>): any[] {
+function sheetRowToArray(
+  sheetRow: SheetRow,
+  headerMap: Record<string, number>,
+  internalFields?: Record<string, any>
+): any[] {
   const maxIndex = Math.max(...Object.values(headerMap), CONFIG.SHEET_HEADERS.length - 1);
   const arr = new Array(maxIndex + 1).fill('');
   
   Object.keys(headerMap).forEach((header) => {
     const idx = headerMap[header];
-    if (header in sheetRow) {
-      arr[idx] = sheetRow[header as keyof SheetRow];
+    if (internalFields && header in internalFields && internalFields[header] !== undefined) {
+      arr[idx] = internalFields[header];
+    } else if (header in sheetRow) {
+      const val = sheetRow[header as keyof SheetRow];
+      arr[idx] = val !== undefined ? val : '';
     }
   });
   
@@ -232,10 +244,14 @@ async function getSheetId(sheetName: string, token: string): Promise<number> {
   return 0; // Fallback to 0
 }
 
-export async function appendFileRecord(row: SheetRow, isDuplicate?: boolean): Promise<void> {
+export async function appendFileRecord(
+  row: SheetRow,
+  isDuplicate?: boolean,
+  internalFields?: { uploaderEmail?: string; ipAddress?: string }
+): Promise<void> {
   const token = await getAccessToken();
   const headerMap = await getSheetHeaderMap();
-  const rowArray = sheetRowToArray(row, headerMap);
+  const rowArray = sheetRowToArray(row, headerMap, internalFields);
   
   const res = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/Sheet1!A:A:append?valueInputOption=RAW`, {
     method: 'POST',
@@ -532,61 +548,65 @@ async function createSheetTab(title: string, token: string): Promise<void> {
   }
 }
 
+const verifiedTabHeaders = new Set<string>();
+
+async function ensureTabHeaders(tabName: string, expectedHeaders: string[], token: string): Promise<void> {
+  if (verifiedTabHeaders.has(tabName)) return;
+
+  const res = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/${encodeURIComponent(`${tabName}!1:1`)}`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  if (!res.ok) return;
+
+  const data = (await res.json()) as { values?: string[][] };
+  const existing = data.values?.[0] || [];
+  const matches =
+    existing.length >= expectedHeaders.length &&
+    expectedHeaders.every((h, i) => existing[i] === h);
+
+  if (!matches) {
+    const lastCol = getColumnLetter(expectedHeaders.length - 1);
+    const writeRes = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/${encodeURIComponent(`${tabName}!A1:${lastCol}1`)}?valueInputOption=RAW`,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ values: [expectedHeaders] }),
+      }
+    );
+    if (!writeRes.ok) {
+      const err = await writeRes.text();
+      console.error(`[sheets] Failed to sync headers for ${tabName}: ${writeRes.statusText} - ${err}`);
+      return;
+    }
+  }
+
+  verifiedTabHeaders.add(tabName);
+}
+
+const REQUEST_HEADERS = [
+  'requestId', 'courseCode', 'courseName', 'semester', 'year', 'fileType',
+  'uploaderName', 'remarks', 'requestDate', 'status', 'fulfilledFileId',
+  'userEmail', 'ipAddress', 'userAgent',
+];
+
+const NOTICE_HEADERS = ['id', 'date', 'title', 'content', 'type', 'active'];
+
 export async function initializeRequestsAndNotices(): Promise<void> {
   try {
     const token = await getAccessToken();
-    await createSheetTab('Requests', token);
-    await createSheetTab('BookRequests', token);
-    await createSheetTab('Notices', token);
-
-    const reqHeaders = ['requestId', 'courseCode', 'courseName', 'semester', 'year', 'fileType', 'uploaderName', 'remarks', 'requestDate', 'status', 'fulfilledFileId', 'userEmail', 'ipAddress', 'userAgent'];
-    const bookReqHeaders = ['requestId', 'courseCode', 'courseName', 'semester', 'year', 'fileType', 'uploaderName', 'userEmail', 'remarks', 'requestDate', 'status', 'fulfilledFileId', 'ipAddress', 'userAgent'];
-    const noticeHeaders = ['id', 'date', 'title', 'content', 'type', 'active'];
-
-    // Requests headers
-    const reqHeaderCheck = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/Requests!1:1`, {
-      headers: { Authorization: `Bearer ${token}` }
-    });
-    if (reqHeaderCheck.ok) {
-      const data = await reqHeaderCheck.json() as any;
-      if (!data.values || data.values.length === 0) {
-        await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/Requests!A1:N1?valueInputOption=RAW`, {
-          method: 'PUT',
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ values: [reqHeaders] })
-        });
-      }
-    }
-
-    // BookRequests headers
-    const bookReqHeaderCheck = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/BookRequests!1:1`, {
-      headers: { Authorization: `Bearer ${token}` }
-    });
-    if (bookReqHeaderCheck.ok) {
-      const data = await bookReqHeaderCheck.json() as any;
-      if (!data.values || data.values.length === 0) {
-        await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/BookRequests!A1:N1?valueInputOption=RAW`, {
-          method: 'PUT',
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ values: [bookReqHeaders] })
-        });
-      }
-    }
-
-    // Notices headers
-    const noticeHeaderCheck = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/Notices!1:1`, {
-      headers: { Authorization: `Bearer ${token}` }
-    });
-    if (noticeHeaderCheck.ok) {
-      const data = await noticeHeaderCheck.json() as any;
-      if (!data.values || data.values.length === 0) {
-        await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/Notices!A1:F1?valueInputOption=RAW`, {
-          method: 'PUT',
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ values: [noticeHeaders] })
-        });
-      }
-    }
+    await Promise.all([
+      createSheetTab('Requests', token),
+      createSheetTab('Notices', token),
+    ]);
+    await Promise.all([
+      ensureTabHeaders('Requests', REQUEST_HEADERS, token),
+      ensureTabHeaders('Notices', NOTICE_HEADERS, token),
+    ]);
   } catch (err) {
     console.error('Failed to initialize requests/notices sheets:', err);
   }
@@ -595,32 +615,45 @@ export async function initializeRequestsAndNotices(): Promise<void> {
 export async function getAllRequests(): Promise<FileRequest[]> {
   const token = await getAccessToken();
   await initializeRequestsAndNotices();
-  
-  const res = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/Requests!A2:N`, {
+
+  const res = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/Requests!A1:N`, {
     headers: { Authorization: `Bearer ${token}` }
   });
-  
+
   if (!res.ok) {
     throw new Error(`Failed to get requests from sheet: ${res.statusText}`);
   }
-  
+
   const data = await res.json() as { values?: any[][] };
-  const rows = data.values || [];
-  
-  return rows
+  const allRows = data.values || [];
+  if (allRows.length < 2) return [];
+
+  const headerRow = allRows[0] || [];
+  const headerMap: Record<string, number> = {};
+  headerRow.forEach((h, i) => {
+    headerMap[String(h).trim()] = i;
+  });
+
+  const getCol = (row: any[], name: string, fallbackIdx: number) => {
+    const idx = headerMap[name] !== undefined ? headerMap[name] : fallbackIdx;
+    return idx < row.length ? row[idx] || '' : '';
+  };
+
+  return allRows
+    .slice(1)
     .filter(row => row.length > 0 && row.some(val => val !== ''))
     .map(row => ({
-      requestId: row[0] || '',
-      courseCode: row[1] || '',
-      courseName: row[2] || '',
-      semester: row[3] || '',
-      year: row[4] || '',
-      fileType: row[5] || '',
-      uploaderName: row[6] || '',
-      remarks: row[7] || '',
-      requestDate: row[8] || '',
-      status: row[9] || 'pending',
-      fulfilledFileId: row[10] || '',
+      requestId: getCol(row, 'requestId', 0),
+      courseCode: getCol(row, 'courseCode', 1),
+      courseName: getCol(row, 'courseName', 2),
+      semester: getCol(row, 'semester', 3),
+      year: getCol(row, 'year', 4),
+      fileType: getCol(row, 'fileType', 5),
+      uploaderName: getCol(row, 'uploaderName', 6),
+      remarks: getCol(row, 'remarks', 7),
+      requestDate: getCol(row, 'requestDate', 8),
+      status: getCol(row, 'status', 9) || 'pending',
+      fulfilledFileId: getCol(row, 'fulfilledFileId', 10),
     }));
 }
 
@@ -655,49 +688,11 @@ export async function appendRequestRecord(req: FileRequest & { userEmail?: strin
       values: [rowArray]
     })
   });
-  
+
   if (!res.ok) {
     const err = await res.text();
     throw new Error(`Failed to append request record: ${res.statusText} - ${err}`);
   }
-
-  // If this is a book request, also append to the dedicated BookRequests tab
-  if (req.fileType.toLowerCase() === 'book') {
-    await appendBookRequestRecord(req).catch(err => console.error('Failed to append to BookRequests tab:', err));
-  }
-}
-
-export async function appendBookRequestRecord(req: FileRequest & { userEmail?: string; ipAddress?: string; userAgent?: string }): Promise<void> {
-  const token = await getAccessToken();
-  await initializeRequestsAndNotices();
-
-  const rowArray = [
-    req.requestId,
-    req.courseCode,
-    req.courseName,
-    req.semester,
-    req.year,
-    req.fileType,
-    req.uploaderName,
-    req.userEmail || 'Anonymous',
-    req.remarks,
-    req.requestDate,
-    req.status,
-    req.fulfilledFileId || '',
-    req.ipAddress || 'Unknown',
-    req.userAgent || 'Unknown',
-  ];
-
-  await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/BookRequests!A:A:append?valueInputOption=RAW`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({
-      values: [rowArray]
-    })
-  });
 }
 
 export async function getAllNotices(): Promise<Notice[]> {
@@ -779,21 +774,7 @@ export async function appendFileDownloadRecord(record: {
   await createSheetTab('FileDownloads', token);
 
   const headers = ['Timestamp', 'File Name', 'Course Code', 'Semester', 'File ID', 'Uploader Name', 'User Email', 'User Agent', 'IP Address', 'Referrer'];
-
-  // Check and initialize headers if empty
-  const headerCheck = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/FileDownloads!1:1`, {
-    headers: { Authorization: `Bearer ${token}` }
-  });
-  if (headerCheck.ok) {
-    const data = await headerCheck.json() as any;
-    if (!data.values || data.values.length === 0) {
-      await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/FileDownloads!A1:J1?valueInputOption=RAW`, {
-        method: 'PUT',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ values: [headers] })
-      });
-    }
-  }
+  await ensureTabHeaders('FileDownloads', headers, token);
 
   const config = await getSiteConfig().catch(() => ({ collectTimestamps: true, collectEmails: true, collectUserAgents: true, enableDownloadLogging: true }));
   if (config.enableDownloadLogging === false) {
@@ -847,21 +828,7 @@ export async function appendBookDownloadRecord(record: {
   await createSheetTab('BookDownloads', token);
 
   const headers = ['Timestamp', 'Book Name', 'Course Code', 'Semester', 'Drive File ID', 'User Email', 'User Agent', 'IP Address', 'Referrer'];
-
-  // Check and initialize headers if empty
-  const headerCheck = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/BookDownloads!1:1`, {
-    headers: { Authorization: `Bearer ${token}` }
-  });
-  if (headerCheck.ok) {
-    const data = await headerCheck.json() as any;
-    if (!data.values || data.values.length === 0) {
-      await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/BookDownloads!A1:I1?valueInputOption=RAW`, {
-        method: 'PUT',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ values: [headers] })
-      });
-    }
-  }
+  await ensureTabHeaders('BookDownloads', headers, token);
 
   const config = await getSiteConfig().catch(() => ({ collectTimestamps: true, collectEmails: true, collectUserAgents: true, enableBookDownloadLogging: true }));
   if (config.enableBookDownloadLogging === false) {
@@ -1040,21 +1007,7 @@ export async function appendLoginRecord(record: {
   await createSheetTab('LoginHistory', token);
 
   const headers = ['Timestamp', 'Email', 'Name', 'User Agent', 'IP Address', 'Referrer'];
-
-  // Check and initialize headers if empty
-  const headerCheck = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/LoginHistory!1:1`, {
-    headers: { Authorization: `Bearer ${token}` }
-  });
-  if (headerCheck.ok) {
-    const data = await headerCheck.json() as any;
-    if (!data.values || data.values.length === 0) {
-      await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/LoginHistory!A1:F1?valueInputOption=RAW`, {
-        method: 'PUT',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ values: [headers] })
-      });
-    }
-  }
+  await ensureTabHeaders('LoginHistory', headers, token);
 
   const config = await getSiteConfig().catch(() => ({ collectTimestamps: true, collectEmails: true, collectUserAgents: true }));
   const timestamp = config.collectTimestamps ? new Date().toISOString() : 'Omitted';
@@ -1096,32 +1049,32 @@ export async function appendSearchRecord(record: {
   ipAddress?: string;
   referrer?: string;
 }): Promise<void> {
+  const config = await getSiteConfig().catch(() => ({
+    collectTimestamps: true,
+    collectEmails: true,
+    collectUserAgents: true,
+    enableSearchLogging: true,
+  }));
+  if (config.enableSearchLogging === false) {
+    return;
+  }
+
   const token = await getAccessToken();
   await createSheetTab('SearchLogs', token);
 
   const headers = ['Timestamp', 'Query', 'Results Count', 'User Email', 'User Agent', 'IP Address', 'Referrer'];
+  await ensureTabHeaders('SearchLogs', headers, token);
 
-  const headerCheck = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/SearchLogs!1:1`, {
-    headers: { Authorization: `Bearer ${token}` }
-  });
-  if (headerCheck.ok) {
-    const data = await headerCheck.json() as any;
-    if (!data.values || data.values.length === 0) {
-      await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/SearchLogs!A1:G1?valueInputOption=RAW`, {
-        method: 'PUT',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ values: [headers] })
-      });
-    }
-  }
+  const timestamp = config.collectTimestamps ? new Date().toISOString() : 'Omitted';
+  const userEmail = config.collectEmails ? (record.userEmail || 'Anonymous') : 'Anonymous';
+  const userAgent = config.collectUserAgents ? (record.userAgent || 'Unknown') : 'Omitted';
 
-  const timestamp = new Date().toISOString();
   const rowArray = [
     timestamp,
     record.query,
     record.resultsCount,
-    record.userEmail || 'Anonymous',
-    record.userAgent || 'Unknown',
+    userEmail,
+    userAgent,
     record.ipAddress || 'Unknown',
     record.referrer || 'Direct',
   ];
@@ -1226,7 +1179,12 @@ export async function updateSiteConfig(config: Record<string, boolean>): Promise
   const rows = Object.entries(config).map(([k, v]) => [k, String(v)]);
   const headers = ['Feature', 'Enabled'];
 
-  await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/SiteConfig!A1:B30?valueInputOption=RAW`, {
+  await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/SiteConfig!A1:B50:clear`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` }
+  });
+
+  await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/SiteConfig!A1:B${rows.length + 1}?valueInputOption=RAW`, {
     method: 'PUT',
     headers: {
       Authorization: `Bearer ${token}`,

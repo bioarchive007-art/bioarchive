@@ -52,7 +52,12 @@ export const CONFIG = Object.freeze({
     'status',
     'contentScope',
     'authorName',
-    'authorBatch'
+    'authorBatch',
+    'originalFileName',
+    'mimeType',
+    'fileSizeBytes',
+    'uploaderEmail',
+    'ipAddress'
   ] as const,
   MAX_FILE_SIZE_MB: 500,
 });

@@ -128,6 +128,8 @@ export interface ConfirmUploadParams {
     contentScope?: string;
     remarks?: string;
     originalFileName?: string;
+    mimeType?: string;
+    fileSize?: number;
     driveWebViewLink?: string;
     md5Hash?: string;
     requestId?: string;

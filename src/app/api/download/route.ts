@@ -87,30 +87,30 @@ export async function POST(request: NextRequest) {
     const ipAddress = forwarded ? forwarded.split(',')[0].trim() : (request.headers.get('cf-connecting-ip') || request.headers.get('x-real-ip') || 'Unknown');
     const referrer = request.headers.get('referer') || request.headers.get('referrer') || 'Direct';
 
-    // Log the download details (fire-and-forget/non-blocking)
-    getAllFiles()
-      .then((allFiles) => {
-        const record = allFiles.find((f) => f.fileId === fileId);
-        if (record) {
-          return appendFileDownloadRecord({
-            fileName: record.fileName,
-            courseCode: record.courseCode,
-            semester: record.semester,
-            fileId: record.fileId,
-            uploaderName: record.uploaderName || 'Anonymous',
-            userEmail,
-            userAgent,
-            ipAddress,
-            referrer,
-          });
-        }
-      })
-      .catch((err) => console.error('[api/download] Logging failed:', err));
-
-    // Increment count (fire-and-forget)
-    incrementDownloadCount(fileId).catch((err) =>
-      console.error('[api/download] Failed to increment download count:', err)
-    );
+    // Await download logging & counter increment so Edge runtime completes both before returning
+    await Promise.allSettled([
+      getAllFiles()
+        .then((allFiles) => {
+          const record = allFiles.find((f) => f.fileId === fileId);
+          if (record) {
+            return appendFileDownloadRecord({
+              fileName: record.fileName,
+              courseCode: record.courseCode,
+              semester: record.semester,
+              fileId: record.fileId,
+              uploaderName: record.uploaderName || 'Anonymous',
+              userEmail,
+              userAgent,
+              ipAddress,
+              referrer,
+            });
+          }
+        })
+        .catch((err) => console.error('[api/download] Logging failed:', err)),
+      incrementDownloadCount(fileId).catch((err) =>
+        console.error('[api/download] Failed to increment download count:', err)
+      ),
+    ]);
 
     return NextResponse.json({ success: true });
   } catch (err: any) {

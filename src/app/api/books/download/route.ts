@@ -87,8 +87,8 @@ export async function GET(request: NextRequest) {
     const ipAddress = getClientIp(request);
     const referrer = request.headers.get('referer') || request.headers.get('referrer') || 'Direct';
 
-    // Log book download record to Google Sheets (fire-and-forget/non-blocking)
-    appendBookDownloadRecord({
+    // Log book download record to Google Sheets before streaming (Edge runtime drops unawaited tasks)
+    await appendBookDownloadRecord({
       bookName,
       courseCode,
       semester,

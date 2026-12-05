@@ -165,7 +165,16 @@ async function getAllSheetRows() {
   const headerMap = {};
   headers.forEach((h, i) => { headerMap[h] = i; });
 
-  const lastColLetter = String.fromCharCode(65 + Math.max(headers.length - 1, 20));
+  const getColLetter = (colIndex) => {
+    let temp = colIndex;
+    let letter = '';
+    while (temp >= 0) {
+      letter = String.fromCharCode((temp % 26) + 65) + letter;
+      temp = Math.floor(temp / 26) - 1;
+    }
+    return letter;
+  };
+  const lastColLetter = getColLetter(Math.max(headers.length - 1, 20));
   const dataRes = await fetchWithAuth(`https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values/Sheet1!A2:${lastColLetter}2000`);
   if (!dataRes.ok) {
     throw new Error(`Failed to read sheet rows: ${dataRes.statusText}`);

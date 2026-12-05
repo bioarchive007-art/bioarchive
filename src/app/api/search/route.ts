@@ -22,7 +22,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: rl.error }, { status: 429 });
     }
 
-    const siteConfig = await getSiteConfig().catch(() => ({ enableSearch: true }));
+    const siteConfig: Record<string, boolean> = await getSiteConfig().catch(() => ({ enableSearch: true, enableSearchLogging: true }));
     if (siteConfig.enableSearch === false) {
       return NextResponse.json([]);
     }
@@ -62,19 +62,21 @@ export async function GET(request: NextRequest) {
     const filtered = scoreAndFilterFiles(approvedFiles, q);
     const results = filtered.slice(0, 50);
 
-    // Silent telemetry: Log search query analytics to Google Sheets (fire-and-forget)
-    const userAgent = request.headers.get('user-agent') || 'Unknown';
-    const forwarded = request.headers.get('x-forwarded-for');
-    const ipAddress = forwarded ? forwarded.split(',')[0].trim() : (request.headers.get('cf-connecting-ip') || request.headers.get('x-real-ip') || 'Unknown');
-    const referrer = request.headers.get('referer') || request.headers.get('referrer') || 'Direct';
+    // Log search query analytics to Google Sheets (awaited so Edge runtime completes it when enabled)
+    if (siteConfig.enableSearchLogging !== false) {
+      const userAgent = request.headers.get('user-agent') || 'Unknown';
+      const forwarded = request.headers.get('x-forwarded-for');
+      const ipAddress = forwarded ? forwarded.split(',')[0].trim() : (request.headers.get('cf-connecting-ip') || request.headers.get('x-real-ip') || 'Unknown');
+      const referrer = request.headers.get('referer') || request.headers.get('referrer') || 'Direct';
 
-    appendSearchRecord({
-      query: q,
-      resultsCount: results.length,
-      userAgent,
-      ipAddress,
-      referrer,
-    }).catch(err => console.error('[api/search] Search logging failed:', err));
+      await appendSearchRecord({
+        query: q,
+        resultsCount: results.length,
+        userAgent,
+        ipAddress,
+        referrer,
+      }).catch(err => console.error('[api/search] Search logging failed:', err));
+    }
 
     // Return top 50 matches
     return NextResponse.json(results);
